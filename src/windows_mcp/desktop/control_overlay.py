@@ -12,6 +12,7 @@ import time
 from ctypes import wintypes
 
 from windows_mcp.desktop import flash_overlay
+from windows_mcp.desktop.indicator_diagnostics import record_failure
 from windows_mcp.desktop.control_overlay_art import (
     _BORDER,
     _CURSOR_SIZE,
@@ -230,6 +231,13 @@ class _Indicator:
     def start(self) -> None:
         self.thread.start()
         if not self.started.wait(timeout=3.0):
+            record_failure(
+                "start_timeout",
+                heartbeat=self.heartbeat,
+                version=self.version,
+                applied=self.applied,
+                thread_alive=self.thread.is_alive(),
+            )
             raise RuntimeError("AI control indicator thread did not start")
         if self.error or not self.thread.is_alive():
             raise RuntimeError("AI control indicator thread failed at startup") from self.error
@@ -278,6 +286,22 @@ class _Indicator:
                 # The owner may later recover and apply this hidden state.
                 # Make the failure sticky so health checks can never grant a
                 # new AI lease with an invisible indicator.
+                operation = (
+                    "activate"
+                    if active is True
+                    else "deactivate"
+                    if active is False
+                    else "pending"
+                    if pending is not None
+                    else "suspend"
+                )
+                record_failure(
+                    operation + "_timeout",
+                    heartbeat=self.heartbeat,
+                    version=version,
+                    applied=self.applied,
+                    thread_alive=self.thread.is_alive(),
+                )
                 self.error = RuntimeError("AI control indicator did not acknowledge state change")
                 self.condition.notify_all()
                 raise self.error
@@ -304,21 +328,27 @@ class _Indicator:
         visible = False
         was_active = False
         breath_started = 0.0
+        stage = "startup"
         try:
+            stage = "loop"
             self.heartbeat = time.monotonic()
             self.started.set()
             while True:
+                stage = "wait_state"
                 with self.condition:
                     self.condition.wait(timeout=_REFRESH_SECONDS)
                     if self.stopping:
                         return
+                    stage = "read_state"
                     active, pending = self.active, self.pending
                     suspended, version = self.suspended, self.version
                 if active:
                     if not was_active:
                         breath_started = time.monotonic()
+                    stage = "monitor_rects"
                     current_rects = _monitor_rects()
                     if ring is None or current_rects != rects or mode != pending:
+                        stage = "rebuild_layers"
                         for layer in reversed(layers):
                             layer.close()
                         layers = []
@@ -329,12 +359,14 @@ class _Indicator:
                         rects, mode = current_rects, pending
                         visible = False
                     if suspended:
+                        stage = "hide_suspended"
                         if visible:
                             for layer in layers:
                                 layer.hide()
                             ring.hide()
                             visible = False
                     else:
+                        stage = "show_active"
                         opacity = _breath_opacity(time.monotonic() - breath_started)
                         for layer in layers:
                             if layer.breathes:
@@ -354,6 +386,7 @@ class _Indicator:
                         else:
                             ring.hide()
                 elif visible:
+                    stage = "hide_inactive"
                     for layer in layers:
                         layer.hide()
                     if ring:
@@ -361,15 +394,25 @@ class _Indicator:
                     visible = False
                 was_active = active
                 # Pump messages on the owning thread, including display events.
+                stage = "pump_messages"
                 for layer in layers:
                     flash_overlay._pump_messages(layer.hwnd)
                 if ring:
                     flash_overlay._pump_messages(ring.hwnd)
                 with self.condition:
+                    stage = "acknowledge"
                     self.heartbeat = time.monotonic()
                     self.applied = version
                     self.condition.notify_all()
         except BaseException as exc:
+            record_failure(
+                stage,
+                error=exc,
+                heartbeat=self.heartbeat,
+                version=self.version,
+                applied=self.applied,
+                thread_alive=self.thread.is_alive(),
+            )
             logger.exception("AI control indicator failed")
             with self.condition:
                 self.error = exc

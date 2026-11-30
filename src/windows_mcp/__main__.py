@@ -284,8 +284,9 @@ def _build_mcp() -> FastMCP:
                 control_overlay.set_pending(True, generation=generation)
             else:
                 control_overlay.set_active(False, generation=generation)
-        except Exception:
+        except Exception as exc:
             # A missing visual indicator invalidates the AI control lease.
+            control_overlay.record_failure("apply_control_state", error=exc)
             controller._fail_open()
             logger.exception("AI control indicator failed; releasing physical input")
 
@@ -305,7 +306,8 @@ def _build_mcp() -> FastMCP:
                         asyncio.to_thread(apply_control_state, status.copy())
                     )
                 )
-            except RuntimeError:
+            except RuntimeError as exc:
+                control_overlay.record_failure("schedule_control_state", error=exc)
                 controller._fail_open()
                 logger.exception("Could not schedule AI control indicator update")
         else:
