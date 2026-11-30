@@ -16,6 +16,12 @@ from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.poolmanager import PoolManager
 
 
+_FAKE_IP_DNS_RANGES = (
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("2001:2::/48"),
+)
+
+
 def _is_private_target(ip: ipaddress._BaseAddress) -> bool:
     return any((
         ip.is_private,
@@ -24,15 +30,24 @@ def _is_private_target(ip: ipaddress._BaseAddress) -> bool:
         ip.is_multicast,
         ip.is_reserved,
         ip.is_unspecified,
+        # Carrier-grade NAT (100.64.0.0/10) is not "private" to ipaddress. It
+        # holds Tailscale hosts and the Alibaba Cloud metadata service.
+        not ip.is_global,
     ))
+
+
+def _is_fake_ip_dns_answer(ip: ipaddress._BaseAddress) -> bool:
+    """Whether an address is from a benchmarking range commonly used for Fake-IP DNS."""
+    return any(ip in network for network in _FAKE_IP_DNS_RANGES)
 
 
 def validate_url(url: str, *, allow_private: bool = False) -> str | None:
     """Raise ValueError if the URL is unsafe to fetch (SSRF protection).
 
     Blocks non-http/https schemes, credential-embedded URLs, and hostnames
-    that resolve to private, loopback, link-local, multicast, reserved, or
-    unspecified addresses. Pass allow_private=True to skip the address check.
+    that resolve to private, loopback, link-local, multicast, reserved,
+    unspecified, or other non-global addresses (such as carrier-grade NAT).
+    Pass allow_private=True to skip the address check.
 
     Returns the address the caller must connect to, or None when no lookup
     was performed. Resolving the hostname a second time at connect would
@@ -57,6 +72,13 @@ def validate_url(url: str, *, allow_private: bool = False) -> str | None:
         return None
 
     try:
+        ipaddress.ip_address(parsed.hostname)
+    except ValueError:
+        hostname_is_ip_literal = False
+    else:
+        hostname_is_ip_literal = True
+
+    try:
         addresses = [
             info[4][0]
             for info in socket.getaddrinfo(parsed.hostname, parsed.port, type=socket.SOCK_STREAM)
@@ -70,6 +92,14 @@ def validate_url(url: str, *, allow_private: bool = False) -> str | None:
         except ValueError:
             raise ValueError(f"Could not validate resolved address: {raw_addr}")
         if _is_private_target(ip):
+            if not hostname_is_ip_literal and _is_fake_ip_dns_answer(ip):
+                raise ValueError(
+                    f"Hostname '{parsed.hostname}' resolved to {ip}, which is in a "
+                    "benchmarking range commonly used by proxy or VPN Fake-IP DNS. "
+                    "The address remains blocked by SSRF protection. Configure the "
+                    "proxy/VPN to return the hostname's real public address or exclude "
+                    "this hostname from Fake-IP mode."
+                )
             raise ValueError(
                 f"Private, loopback, link-local, multicast, and reserved addresses are blocked: {ip}"
             )
@@ -181,6 +211,28 @@ def safe_get(url: str, *, timeout: float = 10) -> requests.Response:
         session.close()
 
 
+def _normalize_ip_address(ip: ipaddress._BaseAddress) -> ipaddress._BaseAddress:
+    """Unwrap IPv4-mapped IPv6 addresses (e.g. ``::ffff:192.168.1.5`` -> ``192.168.1.5``).
+
+    On dual-stack listeners (such as ``--host ::``), IPv4 clients arrive as
+    IPv4-mapped IPv6 addresses, which do not match ``IPv4Network`` allowlist entries.
+    """
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+def _normalize_ip_network(net: ipaddress._BaseNetwork) -> ipaddress._BaseNetwork:
+    """Unwrap IPv4-mapped IPv6 CIDRs (within ``::ffff:0:0/96``) to IPv4 networks."""
+    if (
+        isinstance(net, ipaddress.IPv6Network)
+        and net.prefixlen >= 96
+        and net.network_address.ipv4_mapped is not None
+    ):
+        return ipaddress.IPv4Network((net.network_address.ipv4_mapped, net.prefixlen - 96))
+    return net
+
+
 def parse_ip_allowlist(raw_entries: list[str]) -> list[ipaddress._BaseNetwork]:
     """Parse a list of IP addresses and CIDR ranges into network objects.
 
@@ -196,11 +248,12 @@ def parse_ip_allowlist(raw_entries: list[str]) -> list[ipaddress._BaseNetwork]:
             continue
         try:
             if "/" in value:
-                parsed.append(ipaddress.ip_network(value, strict=False))
+                net = ipaddress.ip_network(value, strict=False)
             else:
-                ip = ipaddress.ip_address(value)
+                ip = _normalize_ip_address(ipaddress.ip_address(value))
                 suffix = "/32" if ip.version == 4 else "/128"
-                parsed.append(ipaddress.ip_network(f"{ip}{suffix}", strict=False))
+                net = ipaddress.ip_network(f"{ip}{suffix}", strict=False)
+            parsed.append(_normalize_ip_network(net))
         except ValueError as exc:
             errors.append(f"{entry!r}: {exc}")
 
@@ -215,7 +268,7 @@ class IPAllowlistMiddleware(BaseHTTPMiddleware):
 
     def __init__(self, app: ASGIApp, *, allowlist: list[ipaddress._BaseNetwork]) -> None:
         super().__init__(app)
-        self.allowlist = allowlist
+        self.allowlist = [_normalize_ip_network(net) for net in allowlist]
 
     async def dispatch(self, request, call_next):
         if request.url.path == "/health":
@@ -226,7 +279,7 @@ class IPAllowlistMiddleware(BaseHTTPMiddleware):
             return JSONResponse({"error": "Forbidden: missing client address"}, status_code=403)
 
         try:
-            client_ip = ipaddress.ip_address(client.host)
+            client_ip = _normalize_ip_address(ipaddress.ip_address(client.host))
         except ValueError:
             return JSONResponse(
                 {"error": f"Forbidden: invalid client address '{client.host}'"}, status_code=403

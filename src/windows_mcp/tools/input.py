@@ -8,8 +8,13 @@ from collections.abc import Callable, Iterator
 from typing import Any, Literal
 
 from mcp.types import ToolAnnotations
-from windows_mcp.desktop.utils import as_bool as _as_bool
+from windows_mcp.desktop.utils import (
+    as_bool as _as_bool,
+    remove_private_use_chars,
+    repair_surrogates,
+)
 from windows_mcp.infrastructure import with_analytics
+from windows_mcp.tree.views import format_failed_windows_list
 from fastmcp import Context
 
 
@@ -246,18 +251,24 @@ def register(
         loc = _as_loc(loc)
         if loc is None and label is None:
             raise ValueError("Either loc or label must be provided.")
+        # For a negative count Desktop.click() made one left click, or no right or
+        # middle click, and the reply began with "None".
+        if clicks < 0:
+            raise ValueError("clicks must be 0 or more")
         if label is not None:
             loc = _resolve_label(desktop, label)
         if len(loc) != 2:
             raise ValueError("Location must be a list of exactly 2 integers [x, y]")
         x, y = loc[0], loc[1]
-        desktop.click(loc=loc, button=button, clicks=clicks)
-        num_clicks = {0: "Hover", 1: "Single", 2: "Double"}
-        return f"{num_clicks.get(clicks)} {button} clicked at ({x},{y})."
+        warning = desktop.click(loc=loc, button=button, clicks=clicks)
+        num_clicks = {0: "Hover", 1: "Single", 2: "Double", 3: "Triple"}
+        answer = f"{num_clicks.get(clicks, f'{clicks}x')} {button} clicked at ({x},{y})."
+        # A click at a disabled window is dropped by Windows, so say what blocked it.
+        return f"{answer} {warning}" if warning else answer
 
     @mcp.tool(
         name="Type",
-        description="Types text at specified coordinates [x, y] or passing a UI element's label/id. Set clear=True to clear existing text first, False to append. Set press_enter=True to submit after typing. Set caret_position to 'start' (beginning), 'end' (end), or 'idle' (default). Provide either loc or label. clear and press_enter accept only true or false. An empty text types nothing, so combine it with clear=True to just empty a field.",
+        description="Types text at specified coordinates [x, y] or passing a UI element's label/id. Set clear=True to clear existing text first (Home, Shift+End, Backspace; never Ctrl+A, which many apps treat as 'mark every record'), False to append. The answer says how the field was cleared and what it reads back when the field exposes its text, and warns when focus moved away while typing (e.g. a message box took the keystrokes). If the field reads back without the typed text (wrong characters or nothing arrived), Type fails with an error and does not press Enter. Set press_enter=True to submit after typing. Set caret_position to 'start' or 'end' to type at the beginning or end of the field (Home/End; Ctrl+Home/Ctrl+End when the clicked field is a document or a native multi-line edit box, so the whole text rather than the clicked line), or 'idle' (default) to type where the click put the caret. Provide either loc or label. clear and press_enter accept only true or false. An empty text types nothing, so combine it with clear=True to just empty a field.",
         annotations=ToolAnnotations(
             title="Type",
             readOnlyHint=False,
@@ -287,14 +298,15 @@ def register(
         if len(loc) != 2:
             raise ValueError("Location must be a list of exactly 2 integers [x, y]")
         x, y = loc[0], loc[1]
-        desktop.type(
+        note = desktop.type(
             loc=loc,
             text=text,
             caret_position=caret_position,
             clear=clear,
             press_enter=press_enter,
         )
-        return f"Typed {text} at ({x},{y})."
+        result = f"Typed {text} at ({x},{y})."
+        return f"{result} {note}" if isinstance(note, str) and note else result
 
     @mcp.tool(
         name="Scroll",
@@ -322,15 +334,11 @@ def register(
             loc = _resolve_label(desktop, label)
         if loc and len(loc) != 2:
             raise ValueError("Location must be a list of exactly 2 integers [x, y]")
-        response = desktop.scroll(loc, type, direction, wheel_times)
-        if response:
-            return response
-        return (
-            f"Scrolled {type} {direction} by {wheel_times} wheel times"
-            + f" at ({loc[0]},{loc[1]})."
-            if loc
-            else ""
-        )
+        desktop.scroll(loc, type, direction, wheel_times)
+        # The conditional used to cover the whole message, so a scroll at the
+        # mouse position (loc=None) answered with an empty string.
+        where = f"({loc[0]},{loc[1]})" if loc else "the current mouse position"
+        return f"Scrolled {type} {direction} by {wheel_times} wheel times at {where}."
 
     @mcp.tool(
         name="Move",
@@ -340,6 +348,10 @@ def register(
             "to the target coordinates, or provide from_loc=[x, y] to make the drag explicit-start "
             "and atomic in one tool call. Optional duration controls bounded intermediate movement. "
             "Default (drag=False) is a simple cursor move (hover). "
+            "Drag uses synthesized mouse input, which XAML shell surfaces such as Start menu "
+            "tiles and pinned taskbar buttons ignore: there the drag does nothing even though "
+            "the call succeeds, so use their context-menu commands (for example Move to front) "
+            "instead and check the result with a Screenshot. "
             "Provide either loc or label."
         ),
         annotations=ToolAnnotations(
@@ -498,7 +510,15 @@ def register(
 
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                tree_state = getattr(desktop_state, "tree_state", None)
+                failed_handles = getattr(tree_state, "failed_handles", None) or []
+                failed_suffix = ""
+                if failed_handles:
+                    failed_windows = getattr(tree_state, "failed_windows", None) or {}
+                    summary = format_failed_windows_list(failed_handles, failed_windows)
+                    failed_suffix = f" ({repair_surrogates(remove_private_use_chars(summary))})"
                 raise TimeoutError(
-                    f"Timed out after {timeout:.2f}s waiting for '{normalized}': {last_detail}."
+                    f"Timed out after {timeout:.2f}s waiting for '{normalized}': "
+                    f"{last_detail}{failed_suffix}."
                 )
             time.sleep(min(interval, remaining))

@@ -1,8 +1,4 @@
-"""Local desktop ownership and physical input interception.
-
-The low level hooks never wait for the coordinator.  A stale control heartbeat
-or a failed event queue releases physical input in the hook itself.
-"""
+"""Desktop ownership; hooks fail open on stale heartbeats without waiting for locks."""
 
 from __future__ import annotations
 
@@ -12,9 +8,15 @@ import queue
 import threading
 import time
 from typing import Callable
-from windows_mcp.desktop.control_context import current_token, current_steps, get_step_count
+from windows_mcp.desktop.control_context import (
+    current_token,
+    current_steps,
+    current_request_closed,
+    get_step_count,
+)
 from windows_mcp.desktop.control_ledger import InputLedger
 from windows_mcp.desktop import control_hooks
+from windows_mcp.desktop.control_worker import run_control_worker
 from windows_mcp.desktop.control_win32 import (
     _MouseHookData as _MouseHookData,  # Keep hook test helpers on this module.
     _KeyHookData as _KeyHookData,
@@ -22,7 +24,30 @@ from windows_mcp.desktop.control_win32 import (
     _key,
     _interactive_desktop,
     run_input_monitor,
+    wake_pump,
 )
+
+# The hand leaving the mouse right after clicking Allow must not take the desktop back.
+_CONSENT_GRACE_SECONDS = 1.0
+
+
+def describe_failure(exc: BaseException) -> str:
+    """Return ``Type: message`` for the innermost cause of *exc*."""
+    # Must never raise: it runs inside fail-open handlers.
+    try:
+        seen: set[int] = {id(exc)}
+        root = exc
+        while root.__cause__ is not None and id(root.__cause__) not in seen:
+            root = root.__cause__
+            seen.add(id(root))
+        name = type(root).__name__
+        try:
+            text = str(root).strip()
+        except Exception:
+            text = ""
+        return f"{name}: {text}" if text else name
+    except Exception:
+        return "unknown failure"
 
 
 class ControlBlocked(RuntimeError):
@@ -33,19 +58,34 @@ class ControlBlocked(RuntimeError):
 
 
 class ControlCoordinator:
-    def __init__(self, mouse_takeover_units: int = 120, mouse_takeover_pixels: int = 120):
+    def __init__(self, mouse_takeover_units: int = 500, mouse_takeover_pixels: int = 500):
         self.mouse_takeover_units = mouse_takeover_units
-        self.mouse_takeover_pixels = mouse_takeover_pixels
+        self.mouse_takeover_pixels = mouse_takeover_pixels  # Legacy config; no pixel fallback.
+        # Set once by the server lifespan before any tools or hooks start.
+        self.enabled = True
+        self.idle_timeout_seconds = 10.0
+        self.call_lease_timeout_seconds = 30.0
+        self.policy = "relaxed"
+        self.consent_countdown_seconds = 10
         self._lock = threading.Lock()
+        # Granted by the consent prompt; revoked whenever the person takes the desktop.
+        self._consented = False
+        # Refused, ignored while working, or took the desktop back: do not ask again until idle.
+        self._declined = False
+        self._consent_started = 0.0
+        # Physical input stamped before this moment is not user activity: inf
+        # while the prompt is open, then the moment the person allowed control.
+        self._input_floor = 0.0
         self._state = "unavailable"
         self._generation = 0
         self._active_calls = 0
-        self._lease_until = 0.0
+        self._active_call_since: float | None = None
         self._last_user = 0.0
         self._last_physical_event = 0.0  # Written before hook events enter the queue.
+        self._last_point: tuple[int, int] | None = None  # Cursor baseline for activity.
         self._last_move = 0.0
-        self._point_origin: tuple[int, int] | None = None
-        self._raw_origin: dict[int, tuple[int, int]] = {}
+        self._motion_since = 0.0
+        self._raw_distance = 0.0
         self._raw_device: int | None = None
         self._listeners: list[Callable[[dict], None]] = []
         self.input_ledger = InputLedger()
@@ -62,9 +102,16 @@ class ControlCoordinator:
         self._watchdog: threading.Thread | None = None
         self._startup_error: Exception | None = None
         self._thread_beat = 0.0
+        # The pump parks in a message wait; its event lets other threads wake it,
+        # and an idle pump proves liveness by answering the worker's ping.
+        self._pump_event = None
+        self._pump_idle = False
+        self._pump_ping_at = 0.0
         self._suppress = False  # Atomic snapshot read by the hook callbacks.
         self._deadline = 0.0
         self._emergency = False
+        # Why the last fail-open happened, reported while the state is unavailable.
+        self._fail_reason: str | None = None
         self._fast_takeover = False
         self._fast_pending = False
         self._rotating = False
@@ -79,6 +126,8 @@ class ControlCoordinator:
         self._key_callback = None
         self._window_callback = None
         self._rotate = False
+        self._fault_token = object()
+        self._rehook_completed = None
 
     def subscribe(self, callback: Callable[[dict], None]) -> None:
         with self._lock:
@@ -98,7 +147,8 @@ class ControlCoordinator:
             if self._state != "ai" or self._generation != generation or self._visual_paused:
                 return
             if (
-                self._last_physical_event != self._visual_event_stamp
+                self._stop.is_set()
+                or self._last_physical_event != self._visual_event_stamp
                 or self._pressed
                 or self._mouse_down
                 or self._fast_takeover
@@ -110,10 +160,14 @@ class ControlCoordinator:
             self._visual_armed = True
             self._deadline = time.monotonic() + 1.0
             self._suppress = True
-            if self._last_physical_event != self._visual_event_stamp:
+            if self._stop.is_set() or self._last_physical_event != self._visual_event_stamp:
                 self._suppress = False
                 self._visual_armed = False
                 self.input_ledger.block_new()
+            else:
+                # The worker may be parked on an idle-state timeout; the new
+                # suppression deadline needs its quarter-second refresh now.
+                self._release_requested.set()
 
     def pause_for_capture(self) -> int | None:
         """Release physical input before an AI indicator is hidden for capture."""
@@ -141,20 +195,36 @@ class ControlCoordinator:
 
     def _snapshot_locked(self, now: float) -> dict:
         state = (
-            "user"
+            "disabled"
+            if not self.enabled
+            else "unavailable"
+            if self._emergency or self._stop.is_set() or self._state == "unavailable"
+            else "user"
             if self._fast_takeover
             else "takeover_pending"
             if self._fast_pending and self._state == "ai"
             else self._state
         )
-        wait = (
-            max(0.0, max(self._last_user, self._last_physical_event) + 10.0 - now)
-            if state == "user"
-            else 0.0
-        )
-        return {"state": state, "generation": self._generation, "wait_seconds": wait}
+        last_input = max(self._last_user, self._last_physical_event)
+        wait = max(0.0, last_input + self.idle_timeout_seconds - now) if state == "user" else 0.0
+        return {
+            "state": state,
+            "generation": self._generation,
+            "wait_seconds": wait,
+            "enabled": self.enabled,
+            "policy": self.policy,
+            "idle_timeout_seconds": self.idle_timeout_seconds,
+            **(
+                {"reason": self._fail_reason}
+                if state == "unavailable" and self._fail_reason
+                else {}
+            ),
+        }
 
     def status(self) -> dict:
+        if not self.enabled:
+            # A read must not tick ownership or release holds between MCP calls.
+            return self._snapshot_locked(time.monotonic())
         if self._emergency:
             self._mark_unavailable()
         now = time.monotonic()
@@ -187,47 +257,108 @@ class ControlCoordinator:
     def _set_locked(self, state: str) -> bool:
         if state == self._state:
             return False
-        self._state = state
+        previous, self._state = self._state, state
         if state != "ai":
             self.input_ledger.block_new()
+        if state in ("user", "unavailable"):
+            self._consented = False
+        if state == "ready":
+            self._declined = False
+        elif state == "user" and previous == "ai":
+            self._declined = True
         self._generation += 1
         self._visual_armed = state == "ai" and self._health_probe is None
         self._visual_paused = False
         self._visual_event_stamp = self._last_physical_event
-        self._point_origin = None
-        self._raw_origin.clear()
+        self._raw_distance = 0.0
         self._raw_device = None
+        if state == "ai":
+            self._motion_since = time.monotonic()
         if state != "takeover_pending":
             self._fast_pending = False
         self._suppress = self._visual_armed and not self._emergency
+        if self._stop.is_set():
+            self._suppress = False
+            self.input_ledger.block_new()
         self._deadline = time.monotonic() + 1.0 if self._suppress else 0.0
+        # Each state has its own worker cadence: re-plan the worker's wait now.
+        self._release_requested.set()
         return True
 
     def _tick_locked(self, now: float) -> bool:
-        if self._state == "ready" and now - self._last_physical_event < 10.0:
+        # Zero means no input has been observed, even with a timeout longer than uptime.
+        stamp = self._last_physical_event
+        recent = (
+            stamp > 0 and stamp >= self._input_floor and now - stamp < self.idle_timeout_seconds
+        )
+        if self._state == "ready" and recent:
             self._last_user = self._last_physical_event
             return self._set_locked("user")
         if (
             self._state == "user"
             and not self._pressed
             and not self._mouse_down
-            and now - max(self._last_user, self._last_physical_event) >= 10.0
+            and now - max(self._last_user, self._last_physical_event) >= self.idle_timeout_seconds
         ):
             return self._set_locked("ready")
         if (
-            self._state == "takeover_pending"
-            and not self._mouse_down
-            and now - self._last_move >= 0.3
+            self._state == "ai"
+            and self._active_calls > 0
+            and self._active_call_since is not None
+            and self.call_lease_timeout_seconds > 0
+            and now - self._active_call_since >= self.call_lease_timeout_seconds
         ):
-            return self._set_locked(
-                "ai" if self._active_calls or now < self._lease_until else "ready"
-            )
-        if self._state == "ai" and not self._active_calls and now >= self._lease_until:
-            if now - self._last_physical_event < 10.0:
-                self._last_user = self._last_physical_event
-                return self._set_locked("user")
+            # Time-bound the input suppression lease when an in-flight call stalls.
             return self._set_locked("ready")
+        # Otherwise AI control ends on release(), a user takeover, or shutdown.
         return False
+
+    def would_ask(self) -> bool:
+        """Whether a call while the person uses the desktop should ask instead of failing."""
+        return self.consent_countdown_seconds > 0 and not self._declined
+
+    def open_consent(self) -> bool:
+        """Start a consent prompt if this call would begin a new AI control period."""
+        if self.status()["state"] not in ("ready", "user"):
+            return False  # Within a lease, or blocked anyway by begin_call.
+        with self._lock:
+            if (
+                self._consented
+                or self._declined
+                or self.consent_countdown_seconds <= 0
+                or self._state not in ("ready", "user")
+            ):
+                return False
+            # Moving the mouse to the prompt must not count as taking the desktop.
+            self._input_floor = math.inf
+            self._consent_started = time.monotonic()
+            return True
+
+    def close_consent(self, answer: str) -> None:
+        """Apply allow, deny, timeout or error; an ignored prompt with input denies."""
+        now = time.monotonic()
+        changed = False
+        with self._lock:
+            touched = self._last_physical_event > self._consent_started
+            granted = answer == "allow" or (answer == "timeout" and not touched)
+            # Input that answered the prompt, or follows a click on Allow within the grace,
+            # is not a takeover. Input after an unattended countdown still is.
+            if not granted:
+                self._input_floor = 0.0
+            elif answer == "allow":
+                self._input_floor = now + _CONSENT_GRACE_SECONDS
+            else:
+                self._input_floor = now
+            if granted and self._state == "user":
+                changed = self._set_locked("ready")  # The person at the desk handed it over.
+            elif touched and not granted and self._state == "ready":
+                self._last_user = now
+                changed = self._set_locked("user")
+            self._consented = granted
+            self._declined = touched and not granted
+            result = self._snapshot_locked(now)
+        if changed:
+            self._notify(result)
 
     def begin_call(self, name: str) -> int:
         if self._emergency:
@@ -238,7 +369,8 @@ class ControlCoordinator:
             if self._pressed or self._mouse_down:
                 raise ControlBlocked("PHYSICAL_INPUT_HELD", self._snapshot_locked(now))
             if (
-                self._emergency
+                self._stop.is_set()
+                or self._emergency
                 or self._fast_takeover
                 or self._fast_pending
                 or self._rotating
@@ -256,8 +388,14 @@ class ControlCoordinator:
                 self._fail_open()
                 self._set_locked("unavailable")
                 raise ControlBlocked("CONTROL_UNAVAILABLE", self._snapshot_locked(now)) from None
+            # stop() may run while enable() waits for the input ledger lock.
+            if self._stop.is_set():
+                self.input_ledger.block_new()
+                raise ControlBlocked("CONTROL_UNAVAILABLE", self._snapshot_locked(now))
             changed = self._set_locked("ai") or changed
             self._active_calls += 1
+            if self._active_call_since is None:
+                self._active_call_since = now
             token = self._generation
             result = self._snapshot_locked(now)
         if changed:
@@ -270,8 +408,11 @@ class ControlCoordinator:
 
     def checkpoint(self, token: int) -> None:
         with self._lock:
+            request_closed = current_request_closed.get()
             if (
-                self._state != "ai"
+                (request_closed is not None and request_closed.is_set())
+                or self._stop.is_set()
+                or self._state != "ai"
                 or self._generation != token
                 or self._fast_takeover
                 or self._fast_pending
@@ -313,15 +454,30 @@ class ControlCoordinator:
     def end_call(self, token: int) -> None:
         with self._lock:
             self._active_calls = max(0, self._active_calls - 1)
-            if self._state in ("ai", "takeover_pending") and not self._active_calls:
-                self._lease_until = time.monotonic() + 15.0
+            if self._active_calls == 0:
+                self._active_call_since = None
+
+    def release(self) -> dict:
+        """End AI control at the agent's request; a running call stops at its next checkpoint."""
+        now = time.monotonic()
+        with self._lock:
+            changed = self._state == "ai" and self._set_locked("ready")
+            result = self._snapshot_locked(now)
+        if changed:
+            self._notify(result)
+        return result
 
     def start(self) -> None:
+        if not self.enabled:
+            self.input_ledger.enable()
+            return  # No physical input monitor, watchdog, or ownership notifications.
         if self._thread and self._thread.is_alive():
             if self._stop.is_set():
                 raise RuntimeError("Previous physical input monitor has not stopped")
             return
         self._stop.clear()
+        self._fault_token = object()
+        self._rehook_completed = None
         self._release_requested.clear()
         self._ready.clear()
         self._startup_error = None
@@ -330,6 +486,7 @@ class ControlCoordinator:
         self.input_ledger.release_all()
         self.input_ledger.enable()
         self._emergency = False
+        self._fail_reason = None
         self._fast_takeover = False
         self._fast_pending = False
         self._rotating = False
@@ -345,7 +502,8 @@ class ControlCoordinator:
         with self._lock:
             now = time.monotonic()
             # A new server must not impose a cooldown without physical input.
-            recent_input = self._last_physical_event > 0 and now - self._last_physical_event < 10.0
+            elapsed = now - self._last_physical_event
+            recent_input = self._last_physical_event > 0 and elapsed < self.idle_timeout_seconds
             if recent_input:
                 self._last_user = self._last_physical_event
             self._set_locked("user" if recent_input else "ready")
@@ -353,11 +511,16 @@ class ControlCoordinator:
         self._notify(result)
 
     def stop(self) -> None:
+        if not self.enabled:
+            self.input_ledger.block_new()
+            self.input_ledger.release_all()
+            return
+        self._stop.set()  # Publish shutdown before revoking input permissions.
         self._suppress = False
         self._deadline = 0.0
         self.input_ledger.block_new()
-        self._stop.set()
         self._release_requested.set()  # Wake the watchdog before joining it.
+        self._wake_pump()  # The pump may be parked until its next hook rotation.
         if self._thread:
             self._thread.join(timeout=2.0)
         if self._watchdog:
@@ -382,12 +545,20 @@ class ControlCoordinator:
         self._quarantine.clear()
         self._thread = self._watchdog = None
 
-    def _fail_open(self) -> None:
+    def fail_open_with_reason(self, reason: str | None) -> None:
+        """Fail open and remember *reason* for the unavailable status."""
+        self._fail_open(reason=reason)
+
+    def _fail_open(self, reason: str | None = None) -> None:
+        if reason:
+            self._fail_reason = reason
+        self._fault_token = object()  # Invalidate any older successful hook installation.
         self._suppress = False
         self._deadline = 0.0
         self.input_ledger.block_new()  # Atomic flag; hooks must never wait for AI injection.
         self._emergency = True
         self._rotate = True
+        self._wake_pump()  # Reinstall hooks now, not at the next rotation.
         # Hook callbacks must not wait on SendInput or the ledger lock. Wake
         # the existing watchdog to clear AI holds immediately off-hook.
         self._release_requested.set()
@@ -409,34 +580,69 @@ class ControlCoordinator:
         if changed:
             self._notify(result)
 
-    def _recover_after_rehook(self) -> None:
+    def _recover_after_rehook(
+        self, fault=None, *, healthy: bool | None = None, sampled_at: float | None = None
+    ) -> None:
         """Reopen the lease only after hooks, display and held inputs are safe."""
-        if not self._emergency or self._stop.is_set():
+        if healthy is not None and sampled_at is None:
+            return  # A caller-supplied health result must include its observation time.
+        fault = self._fault_token if fault is None else fault
+
+        def current():
+            if fault is not self._fault_token or self._stop.is_set():
+                return False
+            return sampled_at is None or time.monotonic() - sampled_at < 0.25
+
+        if not self._emergency or not current():
             return
         try:
             self.input_ledger.release_all()
             if self.input_ledger.pending():
                 return
-            if (
-                self._health_probe is not None and not self._health_probe()
-            ) or not _interactive_desktop():
+            # Production supplies its freshly throttled health result. Direct
+            # callers must obtain their own proof, never reuse a cached result.
+            if healthy is None:
+                healthy = (
+                    self._health_probe is None or self._health_probe()
+                ) and _interactive_desktop()
+                sampled_at = time.monotonic()
+            if not healthy:
                 return
             with self._lock:
+                if not current():
+                    return
                 self.input_ledger.enable()
+                if not current():
+                    self.input_ledger.block_new()
+                    return
                 self._emergency = False
+                self._fail_reason = None
                 self._fast_takeover = False
                 self._fast_pending = False
                 self._last_user = time.monotonic()
                 changed = self._set_locked("user")
+                if not current():
+                    self._emergency = True
+                    self._set_locked("unavailable")
+                    self.input_ledger.block_new()
+                    return
                 result = self._snapshot_locked(self._last_user)
         except Exception:
             return  # A failed release or health check keeps control unavailable.
         if changed:
             self._notify(result)
 
+    def _wake_pump(self) -> None:
+        """End the hook pump's current wait; never blocks, safe in hook callbacks."""
+        try:
+            wake_pump(self._pump_event)
+        except Exception:
+            pass  # Called from fail-open paths, which must never raise.
+
     def _queue(self, event: tuple) -> None:
         try:
             self._events.put_nowait(event)
+            self._release_requested.set()  # Wake coordination without blocking the hook pump.
         except queue.Full:
             self._fail_open()
 
@@ -457,53 +663,43 @@ class ControlCoordinator:
             else:
                 changed = self._tick_locked(now)
                 kind = event[0]
-                if (
+                # Queued events carry no stamp; if the newest input predates the
+                # consent floor, so does every event still waiting in the queue.
+                user_input = (
                     kind in ("key", "point", "raw")
-                    and self._state == "ai"
-                    and not self._visual_armed
-                ):
+                    and self._last_physical_event >= self._input_floor
+                )
+                if user_input and self._state == "ai" and not self._visual_armed:
                     # Physical input was delivered while the indicator was not armed.
                     self._last_user = now
                     changed = self._set_locked("user") or changed
-                if kind == "hotkey" and self._state in ("ai", "takeover_pending"):
+                # The tick above may expire the AI lease before this queued
+                # takeover is consumed. Always acknowledge its fast-path flag.
+                if kind == "hotkey":
                     self._last_user = now
                     changed = self._set_locked("user") or changed
                     self._fast_takeover = False
-                elif kind in ("key", "point", "raw") and self._state in ("ready", "user"):
+                elif user_input and self._state in ("ready", "user"):
                     self._last_user = now
                     changed = self._set_locked("user") or changed
-                elif kind == "point" and self._state in ("ai", "takeover_pending"):
-                    if event[3] == 0x200:  # WM_MOUSEMOVE
-                        changed = self._candidate_locked(now) or changed
-                        if self._point_origin is None:
-                            self._point_origin = (event[1], event[2])
-                        ox, oy = self._point_origin
-                        if math.hypot(event[1] - ox, event[2] - oy) >= self.mouse_takeover_pixels:
+                elif kind == "raw" and self._state == "ai":
+                    device, dx, dy = event[1:4]
+                    stamp = event[4] if len(event) > 4 else now
+                    if (dx or dy) and stamp >= max(self._motion_since, self._input_floor):
+                        if device != self._raw_device or stamp - self._last_move >= 0.5:
+                            self._raw_distance = 0.0
+                        self._raw_device = device
+                        self._last_move = stamp
+                        # Sum path length, not signed displacement. Keep motion
+                        # in native device units; hook coordinates include AI
+                        # cursor movement and must not contribute a second time.
+                        self._raw_distance += math.hypot(dx, dy)
+                        if self._raw_distance >= self.mouse_takeover_units:
                             self._last_user = now
                             changed = self._set_locked("user") or changed
-                elif kind == "raw" and self._state in ("ai", "takeover_pending"):
-                    changed = self._candidate_locked(now) or changed
-                    device, dx, dy = event[1:]
-                    if self._raw_device is not None and device != self._raw_device:
-                        self._raw_origin.clear()  # A new device starts a new segment.
-                    self._raw_device = device
-                    x, y = self._raw_origin.get(device, (0, 0))
-                    x, y = x + dx, y + dy
-                    self._raw_origin[device] = (x, y)
-                    if math.hypot(x, y) >= self.mouse_takeover_units:
-                        self._last_user = now
-                        changed = self._set_locked("user") or changed
             result = self._snapshot_locked(now)
         if changed:
             self._notify(result)
-
-    def _candidate_locked(self, now: float) -> bool:
-        if self._state == "ai":
-            changed = self._set_locked("takeover_pending")
-        else:
-            changed = False
-        self._last_move = now
-        return changed
 
     def _install_hooks(self, instance) -> None:
         mouse = _user32.SetWindowsHookExW(14, self._mouse_callback, instance, 0)
@@ -525,46 +721,7 @@ class ControlCoordinator:
         run_input_monitor(self)
 
     def _watch(self) -> None:
-        while True:
-            self._release_requested.wait(0.25)
-            self._release_requested.clear()
-            if self._stop.is_set():
-                return
-            # A hook fault wakes this thread specifically to release AI-held
-            # input. Do that before potentially slow display/WTS probes.
-            if self._emergency:
-                self._mark_unavailable()
-                continue
-            now = time.monotonic()
-            try:
-                indicator_ok = self._health_probe is None or self._health_probe()
-                desktop_ok = _interactive_desktop()
-            except Exception:
-                indicator_ok = False
-                desktop_ok = False
-            # The watchdog cannot renew suppression without a live coordinator
-            # proof: a wedged lock, stopped message loop or emergency fails open.
-            if (
-                not self._thread
-                or not self._thread.is_alive()
-                or now - self._thread_beat > 1.0
-                or not indicator_ok
-                or not desktop_ok
-            ):
-                self._fail_open()
-                self._mark_unavailable()
-                continue
-            if not self._lock.acquire(blocking=False):
-                self._fail_open()
-                continue
-            try:
-                if self._state == "ai" and self._visual_armed and not self._fast_takeover:
-                    self._deadline = now + 1.0
-                    self._suppress = True
-                else:
-                    self._suppress = False
-            finally:
-                self._lock.release()
+        run_control_worker(self, _interactive_desktop)
 
 
 _controller = ControlCoordinator()

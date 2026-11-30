@@ -1,6 +1,6 @@
 [project]
 name = "windows-mcp"
-version = "0.8.8"
+version = "0.9.0"
 description = "Lightweight MCP Server for interacting with Windows Operating System."
 authors = [
     { name = "Jeomon George", email = "jeogeoalukka@gmail.com" }
@@ -59,6 +59,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"windows_mcp.language" = ["*.json"]
 
 [tool.ruff]
 line-length = 100

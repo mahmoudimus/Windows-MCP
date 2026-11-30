@@ -4,30 +4,34 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Windows-MCP is a Python MCP (Model Context Protocol) server that bridges AI LLM agents with the Windows OS, enabling direct desktop automation. It exposes 20 tools via FastMCP:
+Windows-MCP is a Python MCP (Model Context Protocol) server that bridges AI LLM agents with the Windows OS, enabling direct desktop automation. It exposes 21 tools via FastMCP:
 
 | Group | Tools |
 |---|---|
 | Capture | `Screenshot`, `Snapshot`, `Scrape`, `DisplayInventory` |
 | Input | `Click`, `Type`, `Scroll`, `Move` (also drag-and-drop via `drag=True`), `Shortcut`, `MultiSelect`, `MultiEdit` |
 | Timing | `Wait`, `WaitFor` |
-| System | `App`, `PowerShell`, `FileSystem`, `Registry`, `Process`, `Clipboard`, `Notification` |
+| System | `App`, `PowerShell`, `FileSystem`, `Registry`, `Process`, `Clipboard`, `Notification`, `ControlStatus` |
 
-Tool names are defined by the `name=` argument of each `@mcp.tool(...)` in `src/windows_mcp/tools/`; that directory is the source of truth. Note the shell tool is registered as `PowerShell`, not `Shell`. Any subset can be removed at startup with `--disable-tools` (e.g. `--disable-tools PowerShell,Registry`).
+Tool names are defined by the `name=` argument of each `@mcp.tool(...)` in `src/windows_mcp/tools/`; that directory is the source of truth. Note the shell tool is registered as `PowerShell`, not `Shell`. Any subset can be removed at startup with `serve --exclude-tools` (e.g. `windows-mcp serve --exclude-tools PowerShell,Registry`).
+
+The English tool descriptions, `Field` parameter descriptions and server instructions (`instructions` in `__main__.py`) are mirrored in `src/windows_mcp/language/en.json`, which translations fall back to; `tests/test_language_en.py` fails when the two differ, so change both together. The other `language/*.json` files (zh, ja, ko, es, pt, de, fr, ru) are not checked against later English changes: when changing English text, update the matching entries there too, or say in the PR which translations are now out of date. Keep code tokens (tool and parameter names, `key=value`, quoted literals, key names, paths) byte-identical in every translation; `python scripts/check_language.py` checks this. `language/__init__.py` applies a translation for the Windows display language at startup (`serve --language`, `[server] language`, `WINDOWS_MCP_LANGUAGE`).
+
+`README.md` has translations `README.<tag>.md` (zh-CN, zh-TW, ja, ko, es, pt-BR, de, fr, ru), linked from the language switcher at the top of each. They say the English README is the up-to-date one, so a README change does not have to update them; when one is updated, `python scripts/check_readme.py` checks that its code blocks, links, tables, switcher and anchors still match `README.md`.
 
 ## Build & Development Commands
 
 ```bash
-uv sync                    # Install dependencies
-uv run windows-mcp         # Run the MCP server
-ruff format .              # Format code
-ruff check .               # Lint code
-ruff check --fix .         # Lint and auto-fix
-pytest                     # Run all tests
-pytest tests/test_foo.py   # Run a single test file
+uv sync --extra dev        # Install runtime and development dependencies
+uv run windows-mcp serve   # Run the MCP server
+uv run --extra dev ruff format .  # Format code
+uv run --extra dev ruff check .   # Lint code
+uv run --extra dev ruff check --fix .  # Lint and auto-fix
+uv run --extra dev pytest         # Run all tests
+uv run --extra dev pytest tests/test_desktop_views.py  # Run a single test file
 ```
 
-**Package manager**: UV (not pip). **Python**: 3.13+. **Build backend**: Hatchling.
+**Package manager**: UV (not pip). **Python**: 3.14+. **Build backend**: setuptools.
 
 ## Architecture
 
@@ -43,7 +47,7 @@ The codebase follows a layered service architecture under `src/windows_mcp/`:
 
 **UIAutomation wrapper** — `uia/`: Low-level abstraction over the Windows UIAutomation COM API via `comtypes`. `core.py` wraps the main automation object, `controls.py` has control-specific logic, `patterns.py` wraps UIAutomation patterns, `enums.py` has COM enumerations, `events.py` handles event subscriptions.
 
-**WatchDog** — `watchdog/service.py`: Runs in a separate thread monitoring UI focus changes via UIAutomation events. Notifies the Tree service of focus changes so the accessibility tree stays current.
+**WatchDog** — `watchdog/service.py`: Runs in a dedicated STA thread. When enabled, it polls `IUIAutomation.GetFocusedElement()` every 0.25s and notifies the Tree service when the focused element's RuntimeId changes. After 5 consecutive COMErrors it rebuilds the UIA client, with exponential backoff. `PumpEvents` runs only while a structure or property handler is registered; the production focus path does not. Off unless `WINDOWS_MCP_WATCHDOG` is set.
 
 **Virtual Desktop Manager** — `vdm/core.py`: Tracks which windows belong to which Windows virtual desktop (Win10/11).
 
@@ -74,15 +78,17 @@ The codebase follows a layered service architecture under `src/windows_mcp/`:
 |---|---|---|
 | `WINDOWS_MCP_SCREENSHOT_SCALE` | `1.0` | Scale factor for screenshots (range `0.1`–`1.0`). Lower on 1440p/4K to stay under Claude Desktop's 1 MB limit. Resolved in `tools/_snapshot_helpers.py`. |
 | `WINDOWS_MCP_SCREENSHOT_BACKEND` | `auto` | Screenshot backend: `auto`, `dxcam`, `mss`, `pillow`. Resolved in `desktop/screenshot.py`. |
+| `WINDOWS_MCP_DXCAM_IDLE_SECONDS` | `30` | Seconds an idle dxcam camera and its last frame are kept before release. Unset or blank → default silently; non-number, `nan`/`inf`, or `<= 0` → warning + default; above `threading.TIMEOUT_MAX` (~49.7 days) → clamped with a warning. Read once at import in `desktop/screenshot.py`, which also releases cameras at exit via `atexit`. |
 | `WINDOWS_MCP_MAX_TREE_ELEMENTS` | `500` | Max UI elements a single Snapshot/WaitFor tree capture may collect before it stops descending and returns a truncated tree (with a note in the output). Bounds both traversal time and response size on huge flat lists/grids (e.g. an unfiltered inventory view with thousands of rows). Resolved in `tree/budget.py`. |
 | `WINDOWS_MCP_PROFILE_SNAPSHOT` | _(off)_ | Set to `1`/`true`/`yes`/`on` to log per-stage timing for Screenshot/Snapshot. Checked in `tools/_snapshot_helpers.py` and `desktop/service.py`. |
 | `ANONYMIZED_TELEMETRY` | `true` | Set to `false` to disable PostHog telemetry. Checked in `__main__.py` and `infrastructure/analytics.py`. |
 | `POSTHOG_API_KEY` | Project default | Override the PostHog project write key used for anonymous telemetry. Set to an empty string to skip PostHog client initialization. Checked in `infrastructure/analytics.py`. |
 | `POSTHOG_HOST` | `https://us.i.posthog.com` | Override the PostHog host for anonymous telemetry, such as for a self-hosted PostHog deployment. Checked in `infrastructure/analytics.py`. |
-| `WINDOWS_MCP_WATCHDOG` | _(off)_ | Set to `on`/`1`/`true`/`yes`/`enabled` to start the UIA focus WatchDog thread. Unset, or any other value, leaves it off. Opt-in because it only emits debug logging today but can crash the server via the UIA event pump (#332). Resolved in `__main__.py`. |
+| `WINDOWS_MCP_WATCHDOG` | _(off)_ | Set to `on`/`1`/`true`/`yes`/`enabled` to start the UIA focus WatchDog thread. Unset, or any other value, leaves it off. Opt-in because it only emits debug logging today. When on, it polls the focused element every 0.25s and notifies the Tree service only when the RuntimeId changes; after 5 consecutive COMErrors it rebuilds the UIA client, with exponential backoff. `PumpEvents` runs only while a structure or property handler is registered (#332). Resolved in `__main__.py`. |
 | `WINDOWS_MCP_DEBUG` | `false` | Set to `1`/`true`/`yes`/`on` to enable debug mode. Checked in `config.py`. Also available as `--debug` CLI flag. |
 | `WINDOWS_MCP_DISABLE_FLASH` | _(off)_ | Set to `1`/`true`/`yes`/`on` to suppress the orange-red glowing border that briefly appears after every screenshot. Resolved in `desktop/flash_overlay.py`. |
+| `WINDOWS_MCP_LANGUAGE` | `auto` | Language of the tool descriptions and server instructions: `auto` follows the Windows display language (`GetUserDefaultUILanguage`), or a tag such as `en` or `zh-CN`. Missing translations fall back to English. Resolved in `language/__init__.py`; also `--language` and `[server] language`. |
 
 ## Security Context
 
-This server has **full system access** with no sandboxing. `PowerShell`, `FileSystem`, `Registry`, `Process`, and `App` can all perform irreversible operations, and there is no audit log or rollback. The recommended deployment target is a VM or Windows Sandbox. Use `--disable-tools` to drop the tools a given deployment does not need.
+This server has **full system access** with no sandboxing. `PowerShell`, `FileSystem`, `Registry`, `Process`, and `App` can all perform irreversible operations, and there is no audit log or rollback. The recommended deployment target is a VM or Windows Sandbox. Use `serve --exclude-tools` to drop the tools a given deployment does not need.

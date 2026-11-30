@@ -1,11 +1,15 @@
 <div align="center">
   <h1>🪟 Windows-MCP</h1>
 
-  <a href="https://github.com/CursorTouch/Windows-MCP/blob/main/LICENSE">
+  <p>
+    English | <a href="README.zh-CN.md">简体中文</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a> | <a href="README.es.md">Español</a> | <a href="README.pt-BR.md">Português (Brasil)</a> | <a href="README.de.md">Deutsch</a> | <a href="README.fr.md">Français</a> | <a href="README.ru.md">Русский</a>
+  </p>
+
+  <a href="https://github.com/CursorTouch/Windows-MCP/blob/main/LICENSE.md">
     <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
   </a>
-  <img src="https://img.shields.io/badge/python-3.13%2B-blue" alt="Python">
-  <img src="https://img.shields.io/badge/platform-Windows%207–11-blue" alt="Platform: Windows 7 to 11">
+  <img src="https://img.shields.io/badge/python-3.14%2B-blue" alt="Python">
+  <img src="https://img.shields.io/badge/platform-Windows%2010–11-blue" alt="Platform: Windows 10 and 11">
   <img src="https://img.shields.io/github/last-commit/CursorTouch/Windows-MCP" alt="Last Commit">
   <a href="https://pepy.tech/projects/windows-mcp">
     <img src="https://static.pepy.tech/personalized-badge/windows-mcp?period=total&amp;units=INTERNATIONAL_SYSTEM&amp;left_color=BLACK&amp;right_color=GREEN&amp;left_text=downloads" alt="PyPI Downloads">
@@ -27,17 +31,17 @@
 mcp-name: io.github.CursorTouch/Windows-MCP
 
 ## Updates
-- Windows-MCP reached `2M+ Users` in [Claude Desktop Extensiosn](https://claude.ai/directory). 
+- Windows-MCP reached `2M+ Users` in [Claude Desktop Extensions](https://claude.ai/directory).
 - Try out [🪟Windows-Use](https://pypi.org/project/windows-use/), an agent built using Windows-MCP.
 - Windows-MCP is now available on [PyPI](https://pypi.org/project/windows-mcp/) (thus supports `uvx windows-mcp`)
 - Windows-MCP is added to [MCP Registry](https://github.com/modelcontextprotocol/registry)
 
 ### Supported Operating Systems
 
-- Windows 7
-- Windows 8, 8.1
 - Windows 10
-- Windows 11  
+- Windows 11
+
+The current package requires Python 3.14+, which [supports Windows 10 and newer](https://docs.python.org/3.14/using/windows.html#supported-versions). Earlier Windows versions are not supported by the current installation.
 
 ## 🎥 Demos
 
@@ -74,9 +78,9 @@ mcp-name: io.github.CursorTouch/Windows-MCP
 
 ### Prerequisites
 
-- Python 3.13+
-- UV (Package Manager) from Astra, install with `pip install uv` or `curl -LsSf https://astral.sh/uv/install.sh | sh`
-- `English` as the default language in Windows preferred else disable the `App-Tool` in the MCP Server for Windows with other languages.
+- Python 3.14+
+- UV (Package Manager) from Astral, install with `pip install uv` or `curl -LsSf https://astral.sh/uv/install.sh | sh`
+- The `App` tool resolves localized Start Menu display names as well as internal app names; an English Windows display language is not required.
 
 ### Run at Login
 
@@ -255,7 +259,7 @@ npm install -g @anthropic-ai/mcpb
 
   4. Click `Save`, then restart Perplexity Desktop if needed.
 
-For additional Claude Desktop integration troubleshooting, see the [Perplexity MCP Support](https://www.perplexity.ai/help-center/en/articles/11502712-local-and-remote-mcps-for-perplexity). The documentation includes helpful tips for checking logs and resolving common issues.
+For additional Perplexity Desktop integration troubleshooting, see the [Perplexity MCP Support](https://www.perplexity.ai/help-center/en/articles/11502712-local-and-remote-mcps-for-perplexity). The documentation includes helpful tips for checking logs and resolving common issues.
 </details>
 
 <details>
@@ -356,7 +360,7 @@ args=[
 <details>
   <summary>Install in Claude Code</summary>
 
-  1. Install [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview):
+  1. Install [Claude Code](https://code.claude.com/docs/en/setup):
 
 ```shell
 npm install -g @anthropic-ai/claude-code
@@ -396,6 +400,20 @@ npm install -g @anthropic-ai/claude-code
   ```
 
   To verify the server is registered, run `claude mcp list`. Inside Claude Code, use `/mcp` to check server status.
+
+  **Startup timeout.** Claude Code waits 30 seconds for an MCP server to start (`MCP_TIMEOUT`). The first `uvx` launch downloads and installs dependencies, and on a busy or antivirus-scanned machine even a warm start can take 15-30 seconds, so the server may show as failed in `/mcp`. Either pre-install it with `uv tool install windows-mcp` and register `windows-mcp.exe serve`, or raise the timeout before starting Claude Code:
+
+  ```powershell
+  $env:MCP_TIMEOUT = "120000"; claude
+  ```
+
+  **Environment variables.** Pass settings with `--env`, for example to turn off telemetry:
+
+  ```shell
+  claude mcp add --transport stdio --env ANONYMIZED_TELEMETRY=false windows-mcp -- uvx windows-mcp serve
+  ```
+
+  **Large results.** Claude Code warns when a tool result passes 10,000 tokens and caps it at 25,000 (`MAX_MCP_OUTPUT_TOKENS`); text over 50,000 characters is saved to a file instead, except `Snapshot`, which allows up to 100,000 characters inline. Prefer `Screenshot` over `Snapshot` when you only need to see the screen, pass `region` or `display` to capture less, and lower `WINDOWS_MCP_MAX_TREE_ELEMENTS` if UI trees are too large.
 
   **WSL (Windows Subsystem for Linux)**
 
@@ -489,6 +507,8 @@ All tools are enabled by default. Use `--tools` to whitelist specific tools, or 
 windows-mcp serve --tools "Screenshot,Click,Snapshot"   # Enable only these tools
 windows-mcp serve --exclude-tools "PowerShell,Registry" # Disable specific tools
 ```
+
+Tool names are not case-sensitive. A name that matches no tool stops the server with an error that lists the tool names.
 
 ### TLS/HTTPS
 ```shell
@@ -599,6 +619,153 @@ openssl req -x509 -newkey rsa:4096 \
   -days 365 -nodes
 ```
 
+### Tool description language
+
+The server instructions and tool descriptions follow the Windows display language when
+a translation for it ships with Windows-MCP, and stay in English otherwise. Window
+titles, buttons and other screen text always come from Windows in its own language.
+
+```toml
+[server]
+language = "auto"   # default: the Windows display language; or a tag such as "en" or "zh-CN"
+```
+
+Also available as the `WINDOWS_MCP_LANGUAGE` environment variable, the `--language` flag,
+and the "Tool Description Language" setting of the Claude Desktop extension. The flag wins
+over the variable, and the variable over `config.toml`; an empty variable counts as unset.
+Use `language = "en"` to keep English on a non-English system.
+
+Translations live in `src/windows_mcp/language/`, one JSON file per language named by
+the language part of the tag (`en.json`, `zh.json`). Each file lists `variants`; a
+variant names the Windows tags it serves and holds `instructions` and `tools` (a tool's
+`description`, and `params` for parameter descriptions). `"*"` serves every tag of the
+language that no variant lists, so `en.json` covers en-US, en-GB and the rest:
+
+```json
+{
+  "language": "zh",
+  "variants": [
+    {"tags": ["zh-CN", "zh-SG"], "instructions": "…", "tools": {"Click": {"description": "…"}}},
+    {"tags": ["zh-TW", "zh-HK", "zh-MO"], "instructions": "…", "tools": {"Click": {"description": "…"}}}
+  ]
+}
+```
+
+A variant may translate only part of the text: the rest comes from the file's `"*"`
+variant, then from `en.json`. A file without `"*"` (Chinese, whose variants are
+different scripts) sends tags it does not list straight to English. `en.json` is the
+English the code registers, and a test fails if the two differ, so update it with any
+change to a tool description or the server instructions. Translations are not checked
+against later English changes, so update them in the same change, or note in the pull
+request which ones still describe the old text.
+
+Translations ship for Chinese (Simplified: zh-CN, zh-SG; Traditional: zh-TW, zh-HK,
+zh-MO), Japanese, Korean, Spanish, Portuguese (Brazilian, also used for pt-PT), German,
+French and Russian. They were drafted without review by native speakers, so corrections
+are welcome, especially on-screen Windows names such as the Start menu's "Move to front"
+command, which no translation could confirm.
+
+### Desktop control
+
+Desktop control is enabled by default with the **relaxed** policy: direct desktop
+actions are gated, while background tools can run as you use the computer.
+Configure it in `~/.windows-mcp/config.toml` (or disable it entirely with `enabled = false`):
+
+```toml
+[control]
+enabled = true
+policy = "relaxed"
+idle_timeout_seconds = 10.0
+consent_countdown_seconds = 10
+```
+
+Or override it for one MCP server launch:
+
+```shell
+windows-mcp serve --no-control
+windows-mcp serve --control --control-idle-timeout 3
+windows-mcp serve --control-policy strict
+```
+
+In your MCP client's launch arguments, put these options after `serve`.
+The priority is CLI > environment variable > TOML > default. `--control` can
+explicitly override `enabled = false`. The timeout accepts finite positive seconds
+(including fractions); zero does not disable control. The default remains 10 seconds.
+
+Restart the Windows-MCP server process after changing these settings. There is no
+hot reload or AI configuration tool. `ControlStatus` reports the effective `enabled`
+`policy`, and `idle_timeout_seconds` values, with state `disabled` when control is off.
+
+Disabling control turns off ownership gating, physical input protection, takeover
+monitoring, and the control indicator. Tools remain available and serialized, with
+injected key/button cleanup retained. AI desktop actions can then interfere with your
+own input; PowerShell scripts can also operate the UI. The separate screenshot flash
+setting is unchanged. When control is enabled, the idle timer restarts with physical
+input, so shortening it does not allow gated calls while you keep using the computer.
+
+Before AI starts a new control period, the screen edges turn amber and a dialog
+counts down from `consent_countdown_seconds`. **Allow now** starts control at once,
+and input in the first second after it (your hand leaving the mouse) does not take the
+desktop back; the takeover hotkey still does. **Deny** (or closing the dialog) rejects the call with `CONTROL_DENIED`, and an
+unanswered countdown starts control, so unattended runs keep working. If you use the
+mouse or keyboard during the countdown without answering, you stay in control and the
+call returns `USER_CONTROL`. Consent lasts until you take the desktop back; later AI
+calls do not ask again, even after the agent releases control. The prompt also appears while you
+are using the computer, instead of a silent `USER_CONTROL`. After you deny, ignore it
+while working, or take the desktop back from AI, calls return `USER_CONTROL` without
+asking until you have been idle for `idle_timeout_seconds`. Set
+`consent_countdown_seconds = 0` (0–60) to start control without asking.
+
+During AI control, small mouse movements remain blocked without pausing the current
+tool. Mouse takeover adds up the length of each relative raw-input movement,
+including back-and-forth movement, until it reaches 500 device units by default.
+A gap of 0.5 seconds without movement starts a new segment; switching devices or
+starting a new control period also clears the total. Set `control.mouse_takeover_units`
+in TOML to change the threshold (40–2000), then restart the server. These are device
+units, not screen pixels. Devices that do not provide identifiable relative raw
+input, including some touchpads and remote-input devices, must use
+`Ctrl+Alt+Shift+Backspace` to take over. The legacy `mouse_takeover_pixels` setting
+is still accepted for compatibility but no longer affects takeover.
+
+### Desktop gate policies
+
+| Policy | Operations that require desktop ownership |
+|---|---|
+| `relaxed` (A, default) | Direct input: Click, Type, Scroll, Move, Shortcut, MultiSelect, MultiEdit; App `switch` and `resize`. |
+| `balanced` (B) | Everything in A, plus PowerShell, Notification, App `launch`/`launch_executable`, Process `kill`, and Clipboard `set`. |
+| `strict` (C) | All tools except ControlStatus, matching the previous gate behavior. |
+
+FileSystem, Registry, Snapshot, Screenshot, Scrape, Wait, WaitFor, DisplayInventory,
+Process `list`, and Clipboard `get` bypass ownership in A and B. This classification
+concerns desktop interference, not permissions or data safety. PowerShell can still
+operate the UI, and file/registry operations can have other side effects.
+
+Ungated calls do not acquire the desktop lease, activate its indicator,
+or wait for its tool lock. Existing resource constraints still apply: UI Automation
+operations share a dedicated worker, so a long WaitFor can delay other UIA work.
+The separate screenshot flash is unchanged. `--no-control` retains its existing
+all-tools serialization and overrides the policy's ownership checks.
+
+In relaxed mode, agents should prefer background work and coordinate known desktop
+interference with the user. Obtain permission before knowingly disrupting a user's
+process or taking focus, reusing existing authorization. These are tool-use guidelines,
+not server-enforced approval or process ownership tracking. Clipboard continues to
+use the real Windows clipboard; no virtual clipboard is introduced.
+
+For contributors: tool categories and the few mode-specific exceptions live in
+`src/windows_mcp/tools/control_policy.py`. Update that table when adding tools or modes;
+registration coverage tests detect omissions. Unknown extensions conservatively
+use the gate. Keep policy decisions out of individual tool implementations.
+
+### Cursor positioning failures
+
+If Windows rejects `SetCursorPos`, input tools return an error instead of reporting
+success or continuing with a click or text entry at the wrong location. Check that
+the server can access the active input desktop and whether the target application
+is running with higher privileges. The error includes the Windows error code when
+available; some failures provide no extended error code. These checks are diagnostic
+suggestions, not a determination of the cause. Windows-MCP does not elevate itself.
+
 ### `auth` Helper
 
 Generate an auth key and save a working config to `~/.windows-mcp/config.toml`:
@@ -628,16 +795,19 @@ All variables are optional unless noted. Set them via the `env` key in `claude_d
 
 | Variable | Default | Description |
 |---|---|---|
-| `WINDOWS_MCP_SCREENSHOT_SCALE` | `1.0` | Scale factor applied to screenshots before encoding. Accepts a float in the range `0.1`–`1.0`. Useful on high-resolution displays (1440p, 4K) where the default produces images that exceed Claude Desktop's 1 MB tool-result limit. Set to `0.5` to halve both dimensions (quarter the file size). |
+| `WINDOWS_MCP_SCREENSHOT_SCALE` | `1.0` | Scale factor applied to screenshots before encoding. Accepts a float in the range `0.1`–`1.0`. Images are also capped at 1920x1080 by default (see `WINDOWS_MCP_MAX_IMAGE_SIZE`), and the smaller of the two factors applies: a full-screen capture of a 3840x2160 display comes back at 1920x1080 for any value from `0.5` to `1.0` (2560x1440: any value from `0.75` to `1.0`), so only lower values make it smaller, e.g. `0.25` gives 960x540 on 4K. A 1160x140 `region` at `0.75` comes back at 870x105. Lower it if screenshots still exceed Claude Desktop's 1 MB tool-result limit. When the cap lowers a value you set, a warning is logged once. |
+| `WINDOWS_MCP_MAX_IMAGE_SIZE` | `1920x1080` | Largest image Screenshot and Snapshot return, as `WIDTHxHEIGHT` (for example `3840x2160`). A larger capture is scaled down to fit, and the smaller of this factor and `WINDOWS_MCP_SCREENSHOT_SCALE` applies. Set `none` (or `off`, `0`) to remove the cap, so a 4K display can be captured at 1:1 with `WINDOWS_MCP_SCREENSHOT_SCALE=1.0`. A full-size 4K PNG can exceed Claude Desktop's 1 MB tool-result limit. An invalid value is logged and the default is used. |
 | `WINDOWS_MCP_SCREENSHOT_BACKEND` | `auto` | Screenshot capture backend. Accepted values: `auto` (tries dxcam → mss → pillow in order), `dxcam`, `mss`, `pillow`. Use `mss` or `pillow` if `dxcam` is unavailable or causes issues on your GPU. |
+| `WINDOWS_MCP_DXCAM_IDLE_SECONDS` | `30` | Seconds the `dxcam` backend keeps a display's capture camera and its last frame (6–25 MB per display) after the most recent screenshot on it. Back-to-back screenshots within this window reuse the camera; after it, both are released and the next capture pays a one-off ~0.1 s setup. Unset or blank uses the default silently. A non-number, `nan`/`inf`, or a value `<= 0` logs a warning and uses the default. A value above the platform timer maximum (about 49.7 days) is clamped to it with a warning. Read once at startup. |
 | `WINDOWS_MCP_PROFILE_SNAPSHOT` | _(disabled)_ | Set to `1`, `true`, `yes`, or `on` to emit per-stage timing logs for Screenshot/Snapshot calls. Useful for diagnosing slow captures. |
 | `WINDOWS_MCP_DISABLE_FLASH` | _(disabled)_ | Set to `1`, `true`, `yes`, or `on` to suppress the orange-red glowing border that briefly highlights the captured area after every screenshot. The flash is rendered on a transparent always-on-top window *after* capture so it never appears in the captured image. |
+| `WINDOWS_MCP_MERGE_WORD_NODES` | _(disabled)_ | Set to `1`, `true`, `yes`, or `on` to merge adjacent `Word` leaves on the same text line into one node. Electron/Chromium apps can report one word per glyph (each CJK character becomes its own node), which can dominate `Snapshot` output; merging keeps one clickable node per text run. Leave it off when you need to click individual words. |
 
 ### Excluding processes from UI Automation traversal
 
 | Variable | Default | Description |
 |---|---|---|
-| `WINDOWS_MCP_EXCLUDE_PROCESSES` | _(none)_ | Comma-separated process basenames whose windows are excluded from UI Automation tree traversal, e.g. `Code.exe,Cursor.exe`. Matching is case-insensitive and exact — no wildcards or regular expressions. Unset or empty preserves current behaviour. |
+| `WINDOWS_MCP_EXCLUDE_PROCESSES` | _(none)_ | Comma-separated process basenames whose windows are excluded from UI Automation window metadata and tree traversal, e.g. `Code.exe,Cursor.exe`. Matching is case-insensitive and exact — no wildcards or regular expressions. Unset or empty preserves current behaviour. |
 
 Some applications expose accessibility trees that can become slow or unresponsive during UI Automation traversal. `Snapshot` and `WaitFor` may traverse the active window and other top-level handles selected for tree capture, so one pathological accessibility provider can stall the capture.
 
@@ -649,9 +819,33 @@ WINDOWS_MCP_EXCLUDE_PROCESSES=Code.exe,Cursor.exe
 
 Process names are comma-separated executable basenames. They are matched case-insensitively after surrounding whitespace is stripped; empty entries are ignored and duplicates are harmless.
 
-A window is excluded *before* any UI Automation call is made against it, so its accessibility provider is never entered. Excluded applications may still appear in the window list, but Windows-MCP will not traverse their accessibility trees, and they are not reported as failed captures. If the owning process of a window cannot be resolved, the window is traversed as usual.
+A window is excluded *before* any UI Automation call is made against it, so its accessibility provider is never entered during Snapshot collection. Excluded windows are omitted from the window list and active-window metadata as well as the accessibility tree, and they are not reported as failed captures. If the foreground window belongs to an excluded process, no active window is reported. If the owning process of a window cannot be resolved, the window is queried and traversed as usual.
 
 This is an exclusion mechanism — a mitigation, not a complete fix for every form of [#383](https://github.com/CursorTouch/Windows-MCP/issues/383). It only skips the processes you name; a pathological window you have not listed can still stall a capture.
+
+### UI Automation timeouts
+
+| Variable | Default | Description |
+|---|---|---|
+| `WINDOWS_MCP_UIA_CONNECTION_TIMEOUT_MS` | `2000` | Milliseconds UI Automation waits to connect to a window's accessibility provider before failing that window. Positive integer; anything else uses the default. |
+| `WINDOWS_MCP_UIA_TRANSACTION_TIMEOUT_MS` | `5000` | Milliseconds a single UI Automation call into a provider may take before it fails. Positive integer; anything else uses the default. |
+
+When a window stops answering UI Automation (its UI thread is busy, deadlocked, or still starting up), `Snapshot`, `WaitFor` and other UI-tree tools now skip that window after one timeout. The window is reported as a failed capture, and the rest of the desktop is still returned. Previously the call waited until the window recovered, and every later tool call queued behind it. Raise these values only if an application legitimately needs longer for a single accessibility call. To stop traversing an application at all, use `WINDOWS_MCP_EXCLUDE_PROCESSES`.
+
+### Desktop control settings
+
+If a physical key/button release event is missed, the input monitor checks residual
+holds after the configured idle wait. Five consecutive all-released samples, at
+least 100 ms apart, clear the stale records. New physical input or a reported held
+key/button resets confirmation. This is best-effort: a zero `GetAsyncKeyState`
+result counts as released even when Windows cannot provide the state; repeated
+sampling filters transient readings but cannot distinguish persistent query failure.
+
+| Variable | Default | Description |
+|---|---|---|
+| `WINDOWS_MCP_CONTROL` | `true` | Enable desktop control coordination. Set to `false` to disable. Equivalent to `--control/--no-control`; restart required. |
+| `WINDOWS_MCP_CONTROL_POLICY` | `relaxed` | Gate policy: `relaxed`, `balanced`, or `strict`. Equivalent to `--control-policy`; restart required. |
+| `WINDOWS_MCP_CONTROL_IDLE_TIMEOUT` | `10.0` | Finite positive idle wait in seconds. Equivalent to `--control-idle-timeout`; restart required. |
 
 ### Security
 
@@ -668,8 +862,6 @@ This is an exclusion mechanism — a mitigation, not a complete fix for every fo
 | `WINDOWS_MCP_OAUTH_CLIENT_SECRET` | _(none)_ | OAuth client secret for HTTP transports. Must be provided with `WINDOWS_MCP_OAUTH_CLIENT_ID`. |
 | `WINDOWS_MCP_STATELESS_HTTP` | `false` | Set to `1`, `true`, `yes`, or `on` to run `streamable-http` without `Mcp-Session-Id` connection state. Useful for reconnects after restarts and for horizontally scaled deployments. |
 
-[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/cursortouch-windows-mcp-badge.png)](https://mseep.ai/app/cursortouch-windows-mcp)
-
 ### Telemetry
 
 | Variable | Default | Description |
@@ -684,11 +876,17 @@ This is an exclusion mechanism — a mitigation, not a complete fix for every fo
 |---|---|---|
 | `WINDOWS_MCP_DEBUG` | `false` | Set to `1`, `true`, `yes`, or `on` to enable debug mode, which sets the log level to DEBUG for verbose output. Also available as the `--debug` CLI flag. |
 
+### Language
+
+| Variable | Default | Description |
+|---|---|---|
+| `WINDOWS_MCP_LANGUAGE` | `auto` | Language of the tool descriptions and server instructions: `auto` follows the Windows display language, or a tag such as `en` or `zh-CN`. Missing translations fall back to English. Overrides `[server] language` in `config.toml`; `--language` overrides it, and an empty value counts as unset. Restart required. |
+
 ### WatchDog
 
 | Variable | Default | Description |
 |---|---|---|
-| `WINDOWS_MCP_WATCHDOG` | `false` | Set to `on`, `1`, `true`, `yes`, or `enabled` (case-insensitive) to run the UIA focus watchdog. It is off by default because its only remaining effect is debug logging of focus changes, while it costs a background thread and a long-lived UIA event subscription that can crash the server on unstable UIA environments after long uptime (e.g. across a sleep/resume or session change). The accessibility tree is built on demand for every tool call either way, so tool behaviour is unaffected. |
+| `WINDOWS_MCP_WATCHDOG` | `false` | Set to `on`, `1`, `true`, `yes`, or `enabled` (case-insensitive) to run the UIA focus watchdog. It is off by default because its only remaining effect is debug logging of focus changes, while it costs a background thread. When enabled, it polls `IUIAutomation.GetFocusedElement()` every 0.25s on its own STA thread and notifies the Tree service only when the focused element's RuntimeId changes. After 5 consecutive COMErrors it rebuilds the UIA client, with exponential backoff. `PumpEvents` runs only while a structure or property handler is registered; the production focus path does not. The accessibility tree is built on demand for every tool call either way, so tool behaviour is unaffected. |
 
 **Example `claude_desktop_config.json`:**
 
@@ -735,14 +933,17 @@ MCP Client can access the following tools to interact with Windows:
 - `Move`: Move mouse pointer or drag (set drag=True) to coordinates. For deterministic
   drag, set `from_loc=[x, y]` with `drag=True` to press at an explicit start point and
   release at `loc` in one tool call. Optional `duration` adds bounded intermediate
-  movement.
+  movement. Drag is not supported on XAML shell surfaces such as Start menu tiles and
+  pinned taskbar buttons: they ignore synthesized mouse input, so the drag silently does
+  nothing while the call still succeeds. Use their context-menu commands (`Move to front`,
+  `Move left`, `Move right` on Start menu tiles) instead.
 - `Shortcut`: Press keyboard shortcuts (`Ctrl+c`, `Alt+Tab`, etc).
 - `Wait`: Pause for a defined duration.
 - `WaitFor`: Wait until text, an active window, an element, or a focused element appears by polling UI state inside one tool call.
-- `ControlStatus`: Read the desktop control owner and remaining user-idle wait. It stays available when user takeover blocks new tool calls. During AI control, a visible edge and cursor glow indicate ownership; moving the physical mouse substantially or pressing `Ctrl+Alt+Shift+Backspace` returns control to the user until 10 seconds of inactivity. During screenshot capture, the indicator is temporarily hidden and physical input is released; any physical input during this interval preempts AI control, although `ControlStatus` can briefly still report `ai` until that event is processed. Stepwise desktop input stops at its next checkpoint, but an already-running external command (for example `PowerShell` or an `App` launch) may continue after takeover; this control gate does not cancel processes or undo completed side effects. On a detected hook fault, injected keys and mouse buttons are released asynchronously, so physical input can briefly overlap a still-held AI key or button. Windows may also silently remove a low-level hook without notifying this process; periodic hook replacement reduces but does not eliminate that undetected window. User takeover is therefore best-effort, not a security boundary or a guarantee of exclusive control.
+- `ControlStatus`: Read the desktop control owner and remaining user-idle wait; `release=true` ends AI control. It stays available when user takeover blocks new tool calls. AI control has no time limit: once a gated call takes the desktop, it stays with AI between calls until the agent releases it, the user takes over, or the server stops. `idle_timeout_seconds` is a different setting: after the user takes the desktop back, AI may take it again only once the user has been idle that long, and `wait_seconds` is the time left. The control settings are read when the server starts and cannot be changed at runtime; set them as described in [Desktop control](#desktop-control), then restart the server. During AI control, a visible edge and a cursor glow tagged `AI` indicate ownership, and each AI click shows a brief expanding ring at the click point; moving the physical mouse substantially or pressing `Ctrl+Alt+Shift+Backspace` returns control to the user until `idle_timeout_seconds` (10 by default) of inactivity. During screenshot capture, the indicator is temporarily hidden and physical input is released; any physical input during this interval preempts AI control, although `ControlStatus` can briefly still report `ai` until that event is processed. Stepwise desktop input stops at its next checkpoint, but an already-running external command (for example `PowerShell` or an `App` launch) may continue after takeover; this control gate does not cancel processes or undo completed side effects. On a detected hook fault, injected keys and mouse buttons are released asynchronously, so physical input can briefly overlap a still-held AI key or button. Windows may also silently remove a low-level hook without notifying this process; periodic hook replacement reduces but does not eliminate that undetected window. User takeover is therefore best-effort, not a security boundary or a guarantee of exclusive control.
+  Sessionless MCP 2026-07-28 clients cannot receive unsolicited control-state logs; they should query `ControlStatus` when they need the current owner.
 
 For a scheduled-task deployment, set `WINDOWS_MCP_INDICATOR_DIAGNOSTICS` to an absolute local JSONL path before starting the server. Indicator startup, acknowledgement timeout, and worker failures then append bounded receipts with the operation, heartbeat age, acknowledgement versions, thread liveness, exception class, and stack function names. Exception messages, paths, locals, tool arguments, and screenshot contents are omitted. The file rotates at 256 KiB, keeping one previous file. Configure write access for the task account and protect the directory as you would other service diagnostics.
-  Sessionless MCP 2026-07-28 clients cannot receive unsolicited control-state logs; they should query `ControlStatus` when they need the current owner.
 - `DisplayInventory`: Read display layout, work areas, effective DPI, and scale metadata.
 - `Screenshot`: Fast screenshot-first desktop capture with cursor position, active/open windows, and an image. Skips UI tree extraction for speed and should be the default first call when you mainly need visual context. Supports `display=[0]` or `display=[0,1]` using zero-based active Windows display indices, and `region=[left, top, right, bottom]` (virtual-desktop pixel coordinates) to capture just that rectangle instead of the whole screen — cheaper on tokens when you already know which area matters. `region` takes precedence over `display` when both are given; an invalid or out-of-bounds region raises an error. After capture, a brief orange-red glowing border is drawn inside the captured area as a visual confirmation (set `WINDOWS_MCP_DISABLE_FLASH=1` to disable).
 - `Snapshot`: Full desktop state capture for workflows that need interactive element ids, scrollable regions, or `use_dom=True` browser extraction. Supports `use_vision=True` for including screenshots, `display=[0]` or `display=[0,1]` using zero-based active Windows display indices, and `region=[left, top, right, bottom]` (virtual-desktop pixel coordinates) to inspect just that rectangle instead of the whole screen; `region` takes precedence over `display` when both are given, and an invalid or out-of-bounds region raises an error.
@@ -754,8 +955,51 @@ For a scheduled-task deployment, set `WINDOWS_MCP_INDICATOR_DIAGNOSTICS` to an a
 - `MultiEdit`: Enter text into multiple input fields at specified coordinates. Uses bulk label-to-coordinate resolution when labels are provided.
 - `Clipboard`: Read or set Windows clipboard content.
 - `Process`: List running processes or terminate them by PID or name.
-- `Notification`: Send a Windows toast notification with a title and message.
+- `Notification`: Send a Windows toast notification with `title` and `message`, and an optional `app_id` (Windows AppUserModelID) to attribute it to another app. See below.
 - `Registry`: Read, write, delete, or list Windows Registry values and keys.
+
+### Toast notifications
+
+`Notification` needs only `title` and `message`:
+
+```json
+{
+  "name": "Notification",
+  "arguments": {
+    "title": "Windows-MCP",
+    "message": "Task complete"
+  }
+}
+```
+
+Windows shows a toast from a desktop program only under a registered AppUserModelID,
+such as the AppID of an app in the Start menu. Without `app_id` (or with an empty one), the toast is sent as
+Windows PowerShell, whose Start menu shortcut ships with Windows 10 and 11:
+`{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe`.
+Windows PowerShell is also the program that sends the toast, and the server registers
+nothing. If notifications from Windows PowerShell are turned off in Windows Settings,
+pass another `app_id`.
+
+To attribute the toast to another app, pass its AppUserModelID in `app_id`. To find
+the IDs on the target machine, run this in PowerShell (or via the `PowerShell` tool):
+
+```powershell
+Get-StartApps | Select-Object Name, AppID
+```
+
+Use the `AppID` value, not the app's display name. For example, if the list includes
+`Microsoft.Windows.Explorer`, an MCP tool call is:
+
+```json
+{
+  "name": "Notification",
+  "arguments": {
+    "title": "Windows-MCP",
+    "message": "Task complete",
+    "app_id": "Microsoft.Windows.Explorer"
+  }
+}
+```
 
 
 ## 🤝 Connect with Us
@@ -769,6 +1013,11 @@ Stay updated and join our community:
 
 [![Star History Chart](https://star-history.dera.page/svg?repos=CursorTouch/Windows-MCP&type=Date)](https://star-history.dera.page/#CursorTouch/Windows-MCP&Date)
 
+## 🛠️ Maintainers
+
+- [@Jeomon](https://github.com/Jeomon) — creator
+- [@tanishqbaweja](https://github.com/tanishqbaweja) — maintainer
+
 ## 👥 Contributors
 
 Thanks to all the amazing people who have contributed to Windows-MCP! 🎉
@@ -777,7 +1026,7 @@ Thanks to all the amazing people who have contributed to Windows-MCP! 🎉
   <img src="https://contrib.rocks/image?repo=CursorTouch/Windows-MCP" />
 </a>
 
-We appreciate every contribution, whether it's code, documentation, bug reports, or feature suggestions. Want to contribute? Check out our [Contributing Guidelines](CONTRIBUTING)!
+We appreciate every contribution, whether it's code, documentation, bug reports, or feature suggestions. Want to contribute? Check out our [Contributing Guidelines](CONTRIBUTING.md)!
 
 ## 🔒 Security
 
@@ -826,19 +1075,15 @@ For detailed information on what data is collected and how it is handled, please
 
 ## 🪪 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the MIT License - see the [LICENSE](LICENSE.md) file for details.
 
 ## 🙏 Acknowledgements
-
-Windows-MCP makes use of several excellent open-source projects that power its Windows automation features:
-
-- [UIAutomation](https://github.com/yinkaisheng/Python-UIAutomation-for-Windows)
 
 Huge thanks to the maintainers and contributors of these libraries for their outstanding work and open-source spirit.
 
 ## 🤝Contributing
 
-Contributions are welcome! Please see [CONTRIBUTING](CONTRIBUTING) for setup instructions and development guidelines.
+Contributions are welcome! Please see [CONTRIBUTING](CONTRIBUTING.md) for setup instructions and development guidelines.
 
 Made with ❤️ by [CursorTouch](https://github.com/CursorTouch)
 
@@ -846,7 +1091,7 @@ Made with ❤️ by [CursorTouch](https://github.com/CursorTouch)
 
 ```bibtex
 @software{
-  author       = {CursorTouch},
+  author       = {Jeomon George},
   title        = {Windows-MCP: Lightweight open-source project for integrating LLM agents with Windows},
   year         = {2024},
   publisher    = {GitHub},
